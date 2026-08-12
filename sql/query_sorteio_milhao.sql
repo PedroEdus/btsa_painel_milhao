@@ -1,21 +1,27 @@
-/*
 -- Relatório de Sorteio - Campanha 5 Casas & 1 Milhão (Virada de Prêmios)
 -- Período da campanha: 01/07/2026 a 31/12/2026
--- Cupom: R$ 100 pagos = 1 cupom. NÃO geram cupom: multa, taxa de boleto,
---   juros de atraso e correção de atraso (regulamento item 6.3).
+-- Cupom: R$ 100 recebidos = 1 cupom, sobre o VALOR RECEBIDO INTEGRAL
+--   (inclui multa, juros de atraso, correção de atraso e taxa de boleto).
+--   Decisão conjunta em reunião, vigente desde 10/08/2026 — substitui a
+--   regra do regulamento item 6.3 (que excluía encargos de atraso).
+--   SÓ os cupons mudam: as colunas Valor Gera Cupom e Valor Cupom Mês
+--   Atual mantêm a composição antiga (sem encargos), como referência.
+--   PENDENTE: alinhar a API do site à mesma régua; validação jurídica.
 -- Cupons Milhão: acumulado da campanha inteira (sorteio final 18/01/2027).
 -- Cupons Casas: valor recebido no mês vigente / 100.
--- APTO: adimplente no encerramento do período (regulamento 6.7) = nenhuma
---   parcela vencida até o fim do mês anterior em aberto.
+-- APTO: sem parcela vencida em aberto na data da consulta (régua DIÁRIA,
+--   alterada 20/07/2026; antes: régua mensal do reg. 6.7 — vencida até o
+--   fim do mês anterior). No fechamento do mês as duas réguas coincidem.
 -- Inad Junho (data fixa 30/06): 1 = estava inadimplente na largada da campanha
 --   (parcela vencida até 30/06 ainda aberta OU paga durante a campanha).
 -- Inad Junho continua sendo o marcador de largada (30/06 fixo).
--- Valor Inadimplência: dívida vencida TOTAL (fórmula Carteira Migração).
+-- Valor Inadimplência: dívida vencida SEM custas (Tipo '1' excluído desde
+--   20/07/2026 — alinhado ao padrão do BI Carteira Migração, Custas = Nao).
 -- Jurídico Ativo/Passivo: ocorrência jurídica vinculada à venda
 --   (OcorrenciaVinculo, NumOco_ocv 4=Ativo / 32=Passivo, Status_ocv=0 aberta).
 -- Antecipação: pagamento recebido em mês ANTERIOR ao mês de vencimento
 --   da parcela (EOMONTH(Data_Rec) < EOMONTH(DataVenci_Rec)). Granularidade
---   mensal, igual à régua de adimplência. Independente de Recuperação/APTO —
+--   mensal. Independente de Recuperação/APTO —
 --   cliente pode antecipar parcela futura e continuar inadimplente/inapto.
 -- Recuperação: pagamento recebido DEPOIS da data de vencimento da parcela
 --   (Data_Rec > DataVenci_Rec, granularidade diária) = quitou parcela que
@@ -23,7 +29,7 @@
 --   Pagamento no próprio dia do vencimento ou antes (mesmo mês) = normal.
 -- Valor Juros/Multa Inadimplência: decomposição do Valor Inadimplência
 --   (ValJuroAtraso_crc / ValMultaAtraso_crc, ContasReceberCalc), mesmo
---   filtro/universo do Valor Inadimplência total (inclui Tipo '1').
+--   filtro/universo do Valor Inadimplência (sem Tipo '1' desde 20/07/2026).
 -- Valor Antecipado: soma dos recebimentos da campanha pagos antes do
 --   vencimento da própria parcela.
 -- Empresas excluídas: 3, 204, 226, 229, 301, 302
@@ -39,10 +45,57 @@
 --   09/07 (instabilidade); _bkp é mais estável (pior caso = D-1).
 --   Requer execução na origem (gateway) — espelho não tem CONTROLADORIA.
 --   Painel deve alertar queda >20% de inad entre janelas mesmo assim.
+-- Cessão de direito (11/08/2026): transferência gera VENDA NOVA no nome
+--   do cessionário (VendaHist.NumNovaVend_vhist, TipoMnt_vhist = 2); a
+--   venda antiga migra para VendasRecebidas com status 1 (cancelada) e
+--   sai da base. Validação sql/validacao_cessoes.sql: 729 cessões na
+--   campanha até 10/08 — 82% das vendas novas ativas (já entravam) e 18%
+--   já QUITADAS (status 3), que sumiam mesmo com pagamento na campanha.
+-- Resgate de quitadas (11/08/2026): além de Status_Ven = 0, entram vendas
+--   status 3 (quitada) COM recebimento na campanha (pagou e quitou = apto
+--   por definição). Sem recebimento na campanha não entra — senão voltam
+--   ~109k quitadas históricas (mesma razão da reversão de 08/07).
+--   Cupons da venda ANTIGA não são herdados pela nova. DECISÃO DE NEGÓCIO
+--   11/08/2026: cada dono tem o seu cupom — cedente concorre com os
+--   cupons gerados enquanto era dono; cessionário com os da venda nova.
+--   Quitada na campanha continua concorrendo no sorteio final.
+-- Resgate de cedidas (11/08/2026): venda cancelada POR CESSÃO (status 1
+--   com cessão aprovada em VendaHist) e com recebimento na campanha
+--   ANTES da data da cessão também entra — é o cedente concorrendo com
+--   os cupons dele. Cancelada por distrato/cancelamento real segue fora.
+--   TODOS os valores de recTotais são cortados em Data_Rec < data da
+--   cessão para vendas cedidas: recebimento no dia da cessão ou depois é
+--   suspeito de baixa técnica (média R$ 335k/venda — conferir com
+--   sql/validacao_recebimentos_tecnicos_cessao.sql) e não vira cupom.
+-- Aptidão em 2 colunas (11/08/2026): [Aptidão Casas] (sorteio MENSAL) —
+--   quitadas e cedidas resgatadas só ficam APTAS no mês em que tiveram
+--   movimentação (recebimento no mês vigente); sem movimentação = NÃO
+--   APTO no mês. [Aptidão Sorteio] (Milhão/FINAL) — régua de parcela
+--   vencida (igual [Status Sorteio], que fica mantido por
+--   retrocompatibilidade). Contratos normais: régua de parcela vencida
+--   nas duas colunas.
 -- Autor: Carlos Eduardo
--- Última atualização: 10/07/2026 (Pedro — Jurídico Ativo/Passivo,
---   Antecipação mensal + Recuperação diária com valores, Juros/Multa
---   Inadimplência, exclusão Distrato com TipoAditivo/StatusAprov)
+-- Última atualização: 11/08/2026 (Pedro — resgate de cessões: quitadas
+--   e cedidas com recebimento na campanha; colunas novas no fim:
+--   [Cessão], [Venda Origem Cessão], [Data Cessão], [Contrato Quitado],
+--   [Contrato Cedido], [Venda Nova Cessão], [Data Cedida]; corte dos
+--   recebimentos na data da cessão para vendas cedidas; anti-join
+--   Vendas x VendasRecebidas contra duplicata de venda em transição).
+--   Anterior 10/08/2026 (Pedro — cupons Milhão/Casas passam a
+--   usar o valor recebido INTEGRAL, decisão conjunta em reunião; clamp
+--   de cupom negativo em estorno líquido).
+--   Anterior 20/07/2026 (Pedro — régua de inadimplência mudou de
+--   mensal p/ DIÁRIA: parcela em aberto vencida antes de hoje = inadimplente.
+--   Flag e DiasAtraso agora alinhados à régua dos valores de inadimplência.
+--   Valores de inadimplência SEM custas (Tipo '1'), padrão BI Carteira
+--   Migração; gap de ~R$ 19MM vs card do BI eliminado.
+--   Cidade: grupos administrativos (HOLDING%, CONTROLADAS, INVESTIMENTOS,
+--   BURITI AGRO-FAZENDAS etc.) deixam de vazar como cidade — caem para a
+--   cidade do cadastro da obra (cid_obr). Taquaralto -> Palmas (distrito).
+--   Luzimangues MANTIDO como praca propria (decisao 20/07/2026).
+--   Anterior 10/07/2026: Jurídico Ativo/Passivo, Antecipação mensal +
+--   Recuperação diária com valores, Juros/Multa Inadimplência, exclusão
+--   Distrato com TipoAditivo/StatusAprov)
 */
 
 SELECT
@@ -119,11 +172,14 @@ SELECT
     FORMAT(ISNULL(recTotais.ValorCupomMesAtual,    0), 'C')     [Valor Cupom Mês Atual],
     FORMAT(recTotais.DataUltimoRecebimento, 'dd/MM/yyyy')       [Data Último Recebimento],
 
-    -- Cupons: sorteio do Milhão (acumulado da campanha)
-    FLOOR(ISNULL(recTotais.ValorCupom, 0) / 100)                [Cupons Milhão],
+    -- Cupons: sorteio do Milhão (acumulado da campanha, valor recebido
+    -- INTEGRAL desde 10/08/2026; clamp evita cupom negativo em estorno)
+    IIF(ISNULL(recTotais.ValorRec, 0) > 0,
+        FLOOR(ISNULL(recTotais.ValorRec, 0) / 100), 0)          [Cupons Milhão],
 
-    -- Cupons: sorteio das Casas (recebimentos do mês vigente)
-    FLOOR(ISNULL(recTotais.ValorCupomMesAtual, 0) / 100)        [Cupons Casas],
+    -- Cupons: sorteio das Casas (mês vigente, valor recebido integral)
+    IIF(ISNULL(recTotais.ValorRecMesAtual, 0) > 0,
+        FLOOR(ISNULL(recTotais.ValorRecMesAtual, 0) / 100), 0)  [Cupons Casas],
 
     -- Diagnóstico: pagou a parcela do mês anterior?
     CASE
@@ -148,13 +204,68 @@ SELECT
 
     -- Ocorrência jurídica vinculada à venda (Ativo/Passivo)
     CASE WHEN ocor.JuridicoAtivo   = 1 THEN 'Sim' ELSE 'Não' END [Jurídico Ativo],
-    CASE WHEN ocor.JuridicoPassivo = 1 THEN 'Sim' ELSE 'Não' END [Jurídico Passivo]
+    CASE WHEN ocor.JuridicoPassivo = 1 THEN 'Sim' ELSE 'Não' END [Jurídico Passivo],
+
+    -- Cessão de direito (11/08/2026): esta venda foi gerada por
+    -- transferência de contrato (cessionário é o cliente atual)
+    CASE WHEN cess.VendaOrigem IS NOT NULL
+        THEN 'Sim' ELSE 'Não' END                                [Cessão],
+    cess.VendaOrigem                                             [Venda Origem Cessão],
+    FORMAT(cess.DataCessao, 'dd/MM/yyyy')                        [Data Cessão],
+
+    -- Quitada (status 3) resgatada por ter recebimento na campanha
+    CASE WHEN pc.Status_Ven = 3 THEN 'Sim' ELSE 'Não' END        [Contrato Quitado],
+
+    -- Cedente (venda cancelada por cessão): concorre com os cupons
+    -- gerados ANTES da cessão (decisão de negócio 11/08/2026)
+    CASE WHEN cedida.VendaNova IS NOT NULL
+        THEN 'Sim' ELSE 'Não' END                                [Contrato Cedido],
+    cedida.VendaNova                                             [Venda Nova Cessão],
+    FORMAT(cedida.DataCessao, 'dd/MM/yyyy')                      [Data Cedida],
+
+    -- Sorteio MENSAL (Casas): quitada/cedida resgatada só é apta no mês
+    -- em que teve movimentação (recebimento no mês vigente); contrato
+    -- normal segue a régua de parcela vencida
+    CASE
+        WHEN pc.Status_Ven = 3
+          OR (pc.Status_Ven = 1 AND cedida.VendaNova IS NOT NULL)
+            THEN IIF(ISNULL(recTotais.ValorRecMesAtual, 0) > 0,
+                     'APTO', 'NÃO APTO')
+        WHEN crConsolidado.StatusContasReceber = 'Inadimplente'
+            THEN 'NÃO APTO'
+        ELSE 'APTO'
+    END                                                          [Aptidão Casas],
+
+    -- Sorteio FINAL (Milhão): régua de parcela vencida — quitada/cedida
+    -- segue apta com os cupons acumulados (decisão 11/08/2026)
+    CASE
+        WHEN crConsolidado.StatusContasReceber = 'Inadimplente'
+            THEN 'NÃO APTO'
+        ELSE 'APTO'
+    END                                                          [Aptidão Sorteio]
 
 FROM
 (
     -- Base de vendas ativas (Vendas + VendasRecebidas)
     SELECT
-        ISNULL(grpCidade.desc_cger, UPPER(o.cid_obr))  AS Cidade,
+        -- Cidade: grupo nivel-cidade da arvore, EXCETO grupos administrativos
+        -- (holdings, controladas etc.), que nao sao praca — nesses casos usa a
+        -- cidade do cadastro da obra (cid_obr). Diagnostico 20/07/2026:
+        -- HOLDING TOCANTINS/OESTE/NORTE, CONTROLADAS, INVESTIMENTOS e
+        -- BURITI AGRO-FAZENDAS vazavam como cidade no painel.
+        CASE
+            -- Taquaralto e distrito de Palmas-TO, nao municipio
+            -- (solicitado 20/07/2026)
+            WHEN grpCidade.desc_cger = 'TAQUARALTO' THEN 'PALMAS'
+            WHEN grpCidade.desc_cger IS NULL
+              OR grpCidade.desc_cger IN ('ADMINISTRATIVO', 'INVESTIMENTOS',
+                                         'GERENCIAIS/INTERNAS', 'CONTROLADAS',
+                                         'NOVOS NEGOCIOS', 'NOVOS NEGÓCIOS',
+                                         'BURITI AGRO-FAZENDAS')
+              OR grpCidade.desc_cger LIKE 'HOLDING%'
+                THEN ISNULL(NULLIF(UPPER(o.cid_obr), ''), grpCidade.desc_cger)
+            ELSE grpCidade.desc_cger
+        END                                             AS Cidade,
         grpRegional.desc_cger                           AS Regional,
         v.Empresa_ven,
         v.Obra_Ven,
@@ -183,6 +294,15 @@ FROM
             ValorTot_VRec + Acrescimo_VRec - Desconto_VRec AS ValorTot_VRec
         FROM VendasRecebidas
         WHERE LEFT(Obra_VRec, 2) IN ('65','67','68','69')
+          -- Venda em transição presente nas duas tabelas: vale a linha de
+          -- Vendas (fonte viva). Sem isso, status divergente entre as
+          -- tabelas viraria linha duplicada com o resgate de quitadas.
+          AND NOT EXISTS (
+                SELECT 1 FROM Vendas v0
+                WHERE v0.Empresa_ven = VendasRecebidas.Empresa_vrec
+                  AND v0.Obra_ven    = VendasRecebidas.Obra_VRec
+                  AND v0.Num_Ven     = VendasRecebidas.Num_VRec
+          )
 
     ) AS v
 
@@ -390,13 +510,67 @@ LEFT JOIN
 
 
 -- --------------------------------------------------------
+-- LEFT JOIN: Cessão de direito - venda ORIUNDA de transferência.
+-- A VendaHist da venda ANTIGA aponta a nova via NumNovaVend_vhist
+-- (TipoMnt_vhist = 2, aprovada). Validação 11/08/2026: a antiga migra
+-- para VendasRecebidas status 1 (cancelada); DataCessao_Ven fica na
+-- venda nova. GROUP BY garante 1 linha por venda nova (cadeia de
+-- cessões gera manutenções distintas, nunca 2 origens p/ mesma nova).
+-- --------------------------------------------------------
+LEFT JOIN
+(
+    SELECT
+        Empresa_vhist,
+        Obra_vhist,
+        NumNovaVend_vhist,
+        MAX(NumVend_vhist)  AS VendaOrigem,
+        MAX(DataMnt_vhist)  AS DataCessao
+    FROM VendaHist
+    WHERE TipoMnt_vhist = 2
+      AND DataAprovacao_vhist IS NOT NULL
+      AND NumNovaVend_vhist IS NOT NULL
+      AND LEFT(Obra_vhist, 2) IN ('65','67','68','69')
+    GROUP BY Empresa_vhist, Obra_vhist, NumNovaVend_vhist
+) AS cess
+    ON  cess.Empresa_vhist     = pc.Empresa_ven
+    AND cess.Obra_vhist        = pc.Obra_Ven
+    AND cess.NumNovaVend_vhist = pc.Num_Ven
+
+
+-- --------------------------------------------------------
+-- LEFT JOIN: Cessão de direito - venda CEDIDA (lado do cedente).
+-- Última cessão aprovada desta venda + número da venda nova gerada.
+-- Base do resgate do cedente e das colunas [Contrato Cedido],
+-- [Venda Nova Cessão], [Data Cedida].
+-- --------------------------------------------------------
+LEFT JOIN
+(
+    SELECT
+        Empresa_vhist,
+        Obra_vhist,
+        NumVend_vhist,
+        MAX(NumNovaVend_vhist) AS VendaNova,
+        MAX(DataMnt_vhist)     AS DataCessao
+    FROM VendaHist
+    WHERE TipoMnt_vhist = 2
+      AND DataAprovacao_vhist IS NOT NULL
+      AND LEFT(Obra_vhist, 2) IN ('65','67','68','69')
+    GROUP BY Empresa_vhist, Obra_vhist, NumVend_vhist
+) AS cedida
+    ON  cedida.Empresa_vhist = pc.Empresa_ven
+    AND cedida.Obra_vhist    = pc.Obra_Ven
+    AND cedida.NumVend_vhist = pc.Num_Ven
+
+
+-- --------------------------------------------------------
 -- LEFT JOIN: ContasReceber consolidado
--- StatusContasReceber: parcela vencida até o fim do mês anterior em aberto
---   (régua rolante: StatuVenda e Status Sorteio).
+-- StatusContasReceber: parcela vencida em aberto na data da consulta
+--   (régua DIÁRIA desde 20/07/2026: StatuVenda e Status Sorteio).
 -- ParcelaAbertaAntesJulho: parcela vencida até 30/06 ainda em aberto
 --   (data FIXA: base do flag Inad Junho).
--- ValorInadimplente = dívida vencida TOTAL (fórmula Carteira Migração),
---   inclui Tipo '1'.
+-- ValorInadimplente = dívida vencida SEM custas (Tipo '1' excluído
+--   20/07/2026, padrão BI Carteira Migração). ATENÇÃO: a flag
+--   StatusContasReceber ainda INCLUI Tipo '1' (decisão pendente).
 -- ValorJurosInadimplencia / ValorMultaInadimplencia: decomposição do
 --   Valor Inadimplência (mesmo filtro de parcela vencida).
 -- --------------------------------------------------------
@@ -422,10 +596,12 @@ LEFT JOIN
 
         SUM(IIF(cr.Tipo_Prc <> '1', crc.ValParcela_crc, 0))   AS ValorAReceber,
 
-        -- Vencida até o fim do mês anterior (rolante - reg. 6.7)
+        -- Régua DIÁRIA (20/07/2026): parcela em aberto com vencimento
+        -- anterior a hoje = inadimplente. Vencendo hoje ainda está no prazo.
+        -- Antes: mensal (vencida até o fim do mês anterior - reg. 6.7).
         MAX(
             CASE
-                WHEN cr.Data_Prc < DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1)
+                WHEN cr.Data_Prc < CAST(GETDATE() AS DATE)
                     THEN 'Inadimplente'
             END
         )                                     AS StatusContasReceber,
@@ -438,19 +614,25 @@ LEFT JOIN
             END
         )                                     AS ParcelaAbertaAntesJulho,
 
+        -- Acompanha a régua diária da flag (senão inadimplente novo
+        -- apareceria com DiasAtraso nulo)
         DATEDIFF(DAY,
             MIN(
                 CASE
-                    WHEN cr.Data_Prc < DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1)
+                    WHEN cr.Data_Prc < CAST(GETDATE() AS DATE)
                         THEN cr.Data_Prc
                 END
             ),
             CAST(GETDATE() AS DATE)
         )                                     AS DiasAtraso,
 
+        -- SEM custas (Tipo '1') desde 20/07/2026 — alinhado ao padrão do
+        -- BI Carteira Migração (toggle Custas = Nao). Antes somava tudo
+        -- e dava ~R$ 19MM acima do card do BI.
         SUM(
             CASE
                 WHEN cr.Data_Prc < CAST(GETDATE() AS DATE)
+                 AND cr.Tipo_Prc <> '1'
                     THEN ISNULL(crc.ValPrincipal_crc, 0)
                        + ISNULL(crc.ValJurosComp_crc, 0)
                        + ISNULL(crc.ValCorrecao_crc, 0)
@@ -461,6 +643,7 @@ LEFT JOIN
         SUM(
             CASE
                 WHEN cr.Data_Prc < CAST(GETDATE() AS DATE)
+                 AND cr.Tipo_Prc <> '1'
                     THEN ISNULL(crc.ValJuroAtraso_crc, 0)
                 ELSE 0
             END
@@ -469,6 +652,7 @@ LEFT JOIN
         SUM(
             CASE
                 WHEN cr.Data_Prc < CAST(GETDATE() AS DATE)
+                 AND cr.Tipo_Prc <> '1'
                     THEN ISNULL(crc.ValMultaAtraso_crc, 0)
                 ELSE 0
             END
@@ -501,9 +685,13 @@ LEFT JOIN
 -- --------------------------------------------------------
 -- LEFT JOIN: Valores recebidos na campanha (01/07/2026 a 31/12/2026)
 -- ValorRec               = total recebido (todos os componentes)
--- ValorCupom             = base de cupom (sem multa, taxa de boleto e
---                          encargos de atraso) -> Cupons Milhão
--- ValorCupomMesAtual     = base de cupom do mês vigente -> Cupons Casas
+-- ValorCupom             = base de valor SEM encargos (multa, taxa de
+--                          boleto, atraso) -> coluna Valor Gera Cupom
+-- ValorCupomMesAtual     = mesma base, mês vigente -> Valor Cupom Mês Atual
+-- ValorRecMesAtual       = recebido INTEGRAL do mês -> Cupons Casas
+-- CUPONS (Milhão = ValorRec acumulado; Casas = ValorRecMesAtual) dividem
+--   o recebido INTEGRAL por 100 desde 10/08/2026; colunas de valor
+--   mantêm a composição original
 -- PagouVencidaAntesJulho = 1 se pagou na campanha parcela com vencimento
 --                          até 30/06 (base do flag Inad Junho)
 -- Antecipou/ValorAntecipado = pagamento de parcela com vencimento em mês
@@ -561,6 +749,29 @@ LEFT JOIN
                 )
                 ELSE 0
             END)                        AS ValorCupomMesAtual,
+
+        -- Recebido INTEGRAL do mes vigente (multa, juros/correcao de
+        -- atraso e taxa de boleto inclusos) - base dos Cupons Casas
+        -- desde 10/08/2026. Nao altera as colunas de valor existentes.
+        SUM(CASE
+                WHEN CAST(r.Data_Rec AS DATE) >= DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1)
+                THEN (
+                      r.ValorConf_Rec
+                    + r.VlJurosParcConf_Rec
+                    + r.VlCorrecaoConf_Rec
+                    + r.VlAcresConf_Rec
+                    + r.VlTaxaBolConf_Rec
+                    + r.VlMultaConf_Rec
+                    + r.VlJurosConf_Rec
+                    + r.VlCorrecaoAtrConf_Rec
+                ) - (
+                      r.VlDescontoConf_Rec
+                    + r.ValDescontoCustaConf_Rec
+                    + r.ValDescontoImpostoConf_Rec
+                    + r.ValDescontoCondicionalConf_rec
+                )
+                ELSE 0
+            END)                        AS ValorRecMesAtual,
 
         MAX(CASE
                 WHEN CAST(r.DataVenci_Rec AS DATE) < '20260701'
@@ -622,10 +833,29 @@ LEFT JOIN
 
         MAX(r.Data_Rec)                 AS DataUltimoRecebimento
     FROM Recebidas r
+    -- Venda cedida: recebimento só conta até a VÉSPERA da cessão.
+    -- No dia da cessão ou depois = suspeita de baixa técnica (não é
+    -- pagamento do cedente) - decisão de negócio 11/08/2026: cada
+    -- dono fica com os cupons gerados enquanto era dono.
+    LEFT JOIN
+    (
+        SELECT Empresa_vhist, Obra_vhist, NumVend_vhist,
+               MAX(DataMnt_vhist) AS DataCessao
+        FROM VendaHist
+        WHERE TipoMnt_vhist = 2
+          AND DataAprovacao_vhist IS NOT NULL
+          AND LEFT(Obra_vhist, 2) IN ('65','67','68','69')
+        GROUP BY Empresa_vhist, Obra_vhist, NumVend_vhist
+    ) AS ced
+        ON  ced.Empresa_vhist = r.Empresa_rec
+        AND ced.Obra_vhist    = r.Obra_rec
+        AND ced.NumVend_vhist = r.NumVend_rec
     WHERE CAST(r.Data_Rec AS DATE) >= '20260701'
       AND CAST(r.Data_Rec AS DATE) <  '20270101'
       AND r.Tipo_rec <> '1'
       AND LEFT(r.Obra_rec, 2) IN ('65','67','68','69')
+      AND (ced.DataCessao IS NULL
+           OR CAST(r.Data_Rec AS DATE) < CAST(ced.DataCessao AS DATE))
     GROUP BY r.Empresa_rec, r.Obra_rec, r.NumVend_rec
 
 ) AS recTotais
@@ -653,7 +883,20 @@ LEFT JOIN
     AND parcMesAnt.Obra_prc    = pc.Obra_Ven
     AND parcMesAnt.NumVend_prc = pc.Num_Ven
 
-WHERE pc.Status_Ven = 0
+WHERE (
+        pc.Status_Ven = 0
+        -- Resgate 11/08/2026: quitada (status 3) com recebimento na
+        -- campanha continua concorrendo (caso típico: venda nova de
+        -- cessão já quitada - 128 casos até 10/08; vale também p/
+        -- quitação normal). Sem recebimento na campanha fica fora.
+        OR (pc.Status_Ven = 3 AND recTotais.NumVend_rec IS NOT NULL)
+        -- Cedente 11/08/2026: cancelada POR CESSÃO com recebimento real
+        -- antes da cessão (recTotais já vem cortado na data da cessão).
+        -- Cancelada por distrato/cancelamento real continua fora.
+        OR (pc.Status_Ven = 1
+            AND cedida.VendaNova IS NOT NULL
+            AND recTotais.NumVend_rec IS NOT NULL)
+      )
   AND pc.Empresa_ven NOT IN (3, 204, 226, 229, 301, 302)
 
   -- Exclusão de distrato: só distrato efetivo (não aditivo) e aprovado.
