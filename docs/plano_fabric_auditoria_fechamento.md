@@ -67,10 +67,10 @@ O snapshot atual (Files/painel_milhao/snapshot, sobrepõe) continua como está �
 
 | # | Etapa | Quem | Artefato |
 |---|---|---|---|
-| 1 | Query parametrizada M-1 (com clamp) | Claude prepara | `sql/fechamento_mensal_dataflow.sql` |
-| 2 | Notebook de-para (port do script local) | Claude prepara | `notebooks/nb_depara_fechamento.py` |
+| 1 | Query parametrizada M-1 (com clamp) | Preparação técnica | `sql/fechamento_mensal_dataflow.sql` |
+| 2 | Notebook de-para (port do script local) | Preparação técnica | `notebooks/nb_depara_fechamento.py` |
 | 3 | Dataflow Gen2 + tabelas destino + pipeline com agenda e Ifs | Pedro (Fabric UI) | — |
-| 4 | Backfill julho: subir apuração + de-para + elegíveis como `anomes=202607` | Pedro + Claude | histórico desde o 1º mês |
+| 4 | Backfill julho: subir apuração + de-para + elegíveis como `anomes=202607` | Pedro + apoio técnico | histórico desde o 1º mês |
 | 5 | Ensaio geral: fechamento de agosto roda 01–07/09 sozinho | pipeline | Pedro só confere o alerta |
 
 ## 7. Riscos e pontos de atenção
